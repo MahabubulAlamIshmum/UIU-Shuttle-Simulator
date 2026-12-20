@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>UIU Shuttle — Student</title>
+    <style>
+        body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6fa; color: #1e2433; }
+        header { background: #0b2545; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+        header h1 { margin: 0; font-size: 18px; }
+        header a { color: #ffb703; text-decoration: none; font-size: 13px; }
+        .wrap { max-width: 1000px; margin: 20px auto; padding: 0 16px; }
+        .card { background: #fff; border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+        .card h2 { margin: 0 0 12px; font-size: 16px; color: #0b2545; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eef0f5; }
+        th { color: #6b7280; font-weight: 600; font-size: 12px; text-transform: uppercase; }
+        .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+        .SCHEDULED { background: #e0e7ff; color: #3730a3; }
+        .ARRIVED { background: #dcfce7; color: #166534; }
+        .DEPARTED { background: #e5e7eb; color: #374151; }
+        .DELAYED { background: #fee2e2; color: #991b1b; }
+        .EASY { background: #dcfce7; color: #166534; }
+        .MEDIUM { background: #fef3c7; color: #92400e; }
+        .HARD { background: #fee2e2; color: #991b1b; }
+        .routes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+        .route-box { border: 1px solid #eef0f5; border-radius: 8px; padding: 10px; }
+        .route-box h3 { margin: 0 0 8px; font-size: 13px; color: #6b7280; text-transform: uppercase; }
+        .route-item { padding: 4px 0; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+        .qcount { font-weight: 700; color: #0b2545; background: #eef2ff; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+        input, select, button { font-size: 14px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d1d5db; }
+        button { background: #0b2545; color: #fff; border: none; cursor: pointer; }
+        button:hover { background: #13315c; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .ws-status { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #e5e7eb; }
+        .ws-status.on { background: #dcfce7; color: #166534; }
+        .ws-status.off { background: #fee2e2; color: #991b1b; }
+    </style>
+</head>
+<body>
+<header>
+    <h1>🚌 UIU Shuttle — Student Portal</h1>
+    <div>
+        <span id="wsStatus" class="ws-status off">WebSocket: connecting…</span>
+        <a href="/admin.html" style="margin-left:16px;">Supervisor →</a>
+    </div>
+</header>
+
+<div class="wrap">
+
+    <div class="card">
+        <h2>Today's Schedules</h2>
+        <table>
+            <thead>
+            <tr><th>#</th><th>Bus</th><th>Route</th><th>Arrival</th><th>Departure</th><th>Status</th></tr>
+            </thead>
+            <tbody id="scheduleBody"></tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h2>Routes by Difficulty</h2>
+        <div class="routes" id="routesBox"></div>
+    </div>
+
+    <div class="card">
+        <h2>Join Boarding Queue</h2>
+        <div class="row">
+            <input id="studentName" placeholder="Student Name"/>
+            <input id="studentId" placeholder="Student ID (e.g. 221-15-0001)"/>
+            <select id="routeSelect"></select>
+            <button onclick="joinQueue()">Join Queue</button>
+        </div>
+        <p id="joinMsg" style="font-size:13px;color:#6b7280;margin-top:10px;"></p>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+<script>
+    let schedules = [];
+    let routes = [];
+    const queueCounts = {}; // routeId -> count
+
+    async function loadRoutes() {
+        routes = await fetch('/api/routes').then(r => r.json());
+        renderRoutes();
+        const sel = document.getElementById('routeSelect');
+        sel.innerHTML = routes.map(r => `<option value="${r.id}">${r.name} (${r.difficulty})</option>`).join('');
+    }
+
+    async function loadSchedules() {
+        schedules = await fetch('/api/schedules').then(r => r.json());
+        renderSchedules();
+    }
+
+    async function loadQueueCounts() {
+        for (const r of routes) {
+            const c = await fetch(`/api/queue/${r.id}/count`).then(x => x.json());
+            queueCounts[r.id] = c.count;
+        }
+        renderRoutes();
+    }
+
+    function renderSchedules() {
+        const body = document.getElementById('scheduleBody');
+        if (!schedules.length) {
+            body.innerHTML = `<tr><td colspan="6" style="color:#9ca3af;">No schedules yet.</td></tr>`;
+            return;
+        }
+        body.innerHTML = schedules.map(s => `
+            <tr>
+                <td>${s.id}</td>
+                <td>${s.bus?.plateNumber ?? '—'} <small style="color:#9ca3af;">(${s.bus?.busCategory ?? ''})</small></td>
+                <td>${s.route?.name ?? '—'}</td>
+                <td>${s.arrivalTime ?? '—'}</td>
+                <td>${s.departureTime ?? '—'}</td>
+                <td><span class="pill ${s.status}">${s.status}</span></td>
+            </tr>`).join('');
+    }
+
+    function renderRoutes() {
+        const box = document.getElementById('routesBox');
+        const groups = { EASY: [], MEDIUM: [], HARD: [] };
+        routes.forEach(r => groups[r.difficulty]?.push(r));
+        box.innerHTML = Object.entries(groups).map(([diff, list]) => `
+            <div class="route-box">
+                <h3><span class="pill ${diff}">${diff}</span></h3>
+                ${list.map(r => `
+                    <div class="route-item">
+                        <span>${r.name}</span>
+                        <span class="qcount" id="q-${r.id}">${queueCounts[r.id] ?? 0} in queue</span>
+                    </div>`).join('')}
+            </div>`).join('');
+    }
+
+    async function joinQueue() {
+        const name = document.getElementById('studentName').value.trim();
+        const sid = document.getElementById('studentId').value.trim();
+        const routeId = document.getElementById('routeSelect').value;
+        if (!name || !sid) { alert('Enter name and student ID'); return; }
+        const res = await fetch('/api/queue/join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ studentName: name, studentId: sid, routeId })
+        });
+        if (res.ok) {
+            document.getElementById('joinMsg').textContent = `✅ ${name} joined the queue for route #${routeId}.`;
+            document.getElementById('studentName').value = '';
+            document.getElementById('studentId').value = '';
+        } else {
+            document.getElementById('joinMsg').textContent = '❌ Failed to join queue.';
+        }
+    }
+
+    // ---- WebSocket ----
+    const wsStatus = document.getElementById('wsStatus');
+    const sock = new SockJS('/ws');
+    const stomp = Stomp.over(sock);
+    stomp.debug = null;
+
+    stomp.connect({}, () => {
+        wsStatus.textContent = 'WebSocket: connected';
+        wsStatus.className = 'ws-status on';
+        stomp.subscribe('/topic/updates', (msg) => {
+            const update = JSON.parse(msg.body);
+            console.log('WS update:', update);
+            if (update.type === 'SCHEDULE_CREATED' || update.type === 'SCHEDULE_STATUS') {
+                loadSchedules();
+            }
+            if (update.type === 'QUEUE_JOIN' || update.type === 'QUEUE_BOARD') {
+                loadQueueCounts();
+            }
+        });
+    }, () => {
+        wsStatus.textContent = 'WebSocket: disconnected';
+        wsStatus.className = 'ws-status off';
+    });
+
+    // initial load
+    (async () => {
+        await loadRoutes();
+        await loadSchedules();
+        await loadQueueCounts();
+    })();
+</script>
+</body>
+</html>

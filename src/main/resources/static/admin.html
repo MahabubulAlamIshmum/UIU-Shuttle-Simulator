@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>UIU Shuttle — Supervisor</title>
+    <style>
+        body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6fa; color: #1e2433; }
+        header { background: #0b2545; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+        header h1 { margin: 0; font-size: 18px; }
+        header a { color: #ffb703; text-decoration: none; font-size: 13px; }
+        .wrap { max-width: 1000px; margin: 20px auto; padding: 0 16px; }
+        .card { background: #fff; border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+        .card h2 { margin: 0 0 12px; font-size: 16px; color: #0b2545; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eef0f5; }
+        th { color: #6b7280; font-weight: 600; font-size: 12px; text-transform: uppercase; }
+        .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+        .SCHEDULED { background: #e0e7ff; color: #3730a3; }
+        .ARRIVED { background: #dcfce7; color: #166534; }
+        .DEPARTED { background: #e5e7eb; color: #374151; }
+        .DELAYED { background: #fee2e2; color: #991b1b; }
+        input, select, button { font-size: 14px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d1d5db; }
+        button { background: #0b2545; color: #fff; border: none; cursor: pointer; }
+        button:hover { background: #13315c; }
+        button.small { padding: 4px 8px; font-size: 12px; }
+        button.green { background: #15803d; }
+        button.green:hover { background: #166534; }
+        button.red { background: #b91c1c; }
+        button.red:hover { background: #991b1b; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .ws-status { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #e5e7eb; }
+        .ws-status.on { background: #dcfce7; color: #166534; }
+        .ws-status.off { background: #fee2e2; color: #991b1b; }
+        .login-box { max-width: 340px; margin: 80px auto; }
+    </style>
+</head>
+<body>
+
+<div id="loginBox" class="card login-box">
+    <h2>Supervisor Login</h2>
+    <div class="row">
+        <input id="username" placeholder="Username" value="admin"/>
+        <input id="password" placeholder="Password" type="password" value="admin123"/>
+        <button onclick="login()">Login</button>
+    </div>
+    <p style="font-size:12px;color:#6b7280;margin-top:8px;">Demo login: <b>admin / admin123</b></p>
+</div>
+
+<div id="app" style="display:none;">
+    <header>
+        <h1>🚌 UIU Shuttle — Supervisor Panel</h1>
+        <div>
+            <span id="wsStatus" class="ws-status off">WebSocket: connecting…</span>
+            <a href="/index.html" style="margin-left:16px;">Student View →</a>
+        </div>
+    </header>
+
+    <div class="wrap">
+        <div class="card">
+            <h2>Add Schedule</h2>
+            <div class="row">
+                <select id="busSelect"></select>
+                <select id="routeSelect"></select>
+                <input id="arrivalTime" type="time" value="09:00"/>
+                <input id="departureTime" type="time" value="09:15"/>
+                <button onclick="addSchedule()">Add Schedule</button>
+            </div>
+            <p id="addMsg" style="font-size:13px;color:#6b7280;margin-top:10px;"></p>
+        </div>
+
+        <div class="card">
+            <h2>Schedules</h2>
+            <table>
+                <thead>
+                <tr><th>#</th><th>Bus</th><th>Route</th><th>Arrival</th><th>Departure</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="scheduleBody"></tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h2>Queue Controls</h2>
+            <div class="row">
+                <select id="queueRouteSelect"></select>
+                <button onclick="boardNext()">Board Next Student</button>
+            </div>
+            <p id="queueMsg" style="font-size:13px;color:#6b7280;margin-top:10px;"></p>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+<script>
+    let buses = [], routes = [], schedules = [];
+
+    function login() {
+        const u = document.getElementById('username').value;
+        const p = document.getElementById('password').value;
+        if (u === 'admin' && p === 'admin123') {
+            document.getElementById('loginBox').style.display = 'none';
+            document.getElementById('app').style.display = 'block';
+            init();
+        } else {
+            alert('Wrong credentials');
+        }
+    }
+
+    async function init() {
+        buses = await fetch('/api/buses').then(r => r.json());
+        routes = await fetch('/api/routes').then(r => r.json());
+        document.getElementById('busSelect').innerHTML =
+            buses.map(b => `<option value="${b.id}">${b.plateNumber} — ${b.busCategory}</option>`).join('');
+        document.getElementById('routeSelect').innerHTML =
+            routes.map(r => `<option value="${r.id}">${r.name} (${r.difficulty})</option>`).join('');
+        document.getElementById('queueRouteSelect').innerHTML =
+            routes.map(r => `<option value="${r.id}">${r.name}</option>`).join('');
+        await loadSchedules();
+        connectWs();
+    }
+
+    async function loadSchedules() {
+        schedules = await fetch('/api/schedules').then(r => r.json());
+        const body = document.getElementById('scheduleBody');
+        body.innerHTML = schedules.map(s => `
+            <tr>
+                <td>${s.id}</td>
+                <td>${s.bus?.plateNumber ?? '—'}</td>
+                <td>${s.route?.name ?? '—'}</td>
+                <td>${s.arrivalTime ?? '—'}</td>
+                <td>${s.departureTime ?? '—'}</td>
+                <td><span class="pill ${s.status}">${s.status}</span></td>
+                <td>
+                    <button class="small green" onclick="markStatus(${s.id}, 'ARRIVED')">ARRIVED</button>
+                    <button class="small" onclick="markStatus(${s.id}, 'DEPARTED')">DEPARTED</button>
+                    <button class="small red" onclick="markStatus(${s.id}, 'DELAYED')">DELAYED</button>
+                </td>
+            </tr>`).join('') || `<tr><td colspan="7" style="color:#9ca3af;">No schedules yet.</td></tr>`;
+    }
+
+    async function addSchedule() {
+        const body = {
+            busId: document.getElementById('busSelect').value,
+            routeId: document.getElementById('routeSelect').value,
+            arrivalTime: document.getElementById('arrivalTime').value,
+            departureTime: document.getElementById('departureTime').value
+        };
+        const res = await fetch('/api/schedules', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        document.getElementById('addMsg').textContent = res.ok ? '✅ Schedule added.' : '❌ Failed to add.';
+        await loadSchedules();
+    }
+
+    async function markStatus(id, status) {
+        await fetch(`/api/schedules/${id}/status`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status })
+        });
+        await loadSchedules();
+    }
+
+    async function boardNext() {
+        const routeId = document.getElementById('queueRouteSelect').value;
+        const res = await fetch(`/api/queue/board/${routeId}`, { method: 'POST' });
+        if (res.ok) {
+            const data = await res.json();
+            document.getElementById('queueMsg').textContent =
+                `✅ Boarded ${data.studentName} (${data.studentId}) from route #${routeId}.`;
+        } else {
+            const err = await res.json();
+            document.getElementById('queueMsg').textContent = `⚠️ ${err.error}: ${err.message}`;
+        }
+    }
+
+    function connectWs() {
+        const wsStatus = document.getElementById('wsStatus');
+        const sock = new SockJS('/ws');
+        const stomp = Stomp.over(sock);
+        stomp.debug = null;
+        stomp.connect({}, () => {
+            wsStatus.textContent = 'WebSocket: connected';
+            wsStatus.className = 'ws-status on';
+            stomp.subscribe('/topic/updates', (msg) => {
+                const update = JSON.parse(msg.body);
+                console.log('WS update:', update);
+                if (update.type === 'SCHEDULE_CREATED' || update.type === 'SCHEDULE_STATUS') {
+                    loadSchedules();
+                }
+            });
+        }, () => {
+            wsStatus.textContent = 'WebSocket: disconnected';
+            wsStatus.className = 'ws-status off';
+        });
+    }
+</script>
+</body>
+</html>
